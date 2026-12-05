@@ -3,7 +3,10 @@ package com.github.dropguard.summer.web.http;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.github.dropguard.summer.web.*;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 
 class HttpRouterBuilderTest {
@@ -147,6 +150,60 @@ class HttpRouterBuilderTest {
 
         router.route(ctx(HttpMethod.GET, "/api/protected"));
         assertEquals("auth:handler", order.get());
+    }
+
+    @Test
+    void shouldRestoreNestedGroupScopesAfterCallbackFailures() throws Exception {
+        List<String> calls = new ArrayList<>();
+        HttpRouter.Builder builder = new HttpRouter.Builder(RadixTreeHttpRouter::new);
+        Handler handler = ctx -> calls.add("handler");
+        IllegalStateException innerFailure = new IllegalStateException("inner");
+        IllegalStateException outerFailure = new IllegalStateException("outer");
+        builder.use(recordingMiddleware(calls, "global"));
+        Consumer<HttpRouter.Builder> failingInnerGroup =
+                inner -> {
+                    inner.use(recordingMiddleware(calls, "inner"));
+                    inner.get("/registered", handler);
+                    throw innerFailure;
+                };
+
+        assertSame(
+                outerFailure,
+                assertThrows(
+                        IllegalStateException.class,
+                        () ->
+                                builder.group(
+                                        "/outer",
+                                        outer -> {
+                                            outer.use(recordingMiddleware(calls, "outer"));
+                                            assertSame(
+                                                    innerFailure,
+                                                    assertThrows(
+                                                            IllegalStateException.class,
+                                                            () ->
+                                                                    outer.group(
+                                                                            "/inner",
+                                                                            failingInnerGroup)));
+                                            outer.get("/after", handler);
+                                            throw outerFailure;
+                                        })));
+        HttpRouter router = builder.get("/after", handler).build();
+        router.route(ctx(HttpMethod.GET, "/outer/inner/registered"));
+        router.route(ctx(HttpMethod.GET, "/outer/after"));
+        router.route(ctx(HttpMethod.GET, "/after"));
+        assertEquals(
+                List.of(
+                        "global", "outer", "inner", "handler", "global", "outer", "handler",
+                        "global", "handler"),
+                calls);
+    }
+
+    private static Middleware recordingMiddleware(List<String> calls, String name) {
+        return next ->
+                ctx -> {
+                    calls.add(name);
+                    next.handle(ctx);
+                };
     }
 
     private HttpContext ctx(HttpMethod method, String path) {

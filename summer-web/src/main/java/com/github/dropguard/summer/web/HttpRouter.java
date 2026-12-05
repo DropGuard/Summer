@@ -214,10 +214,12 @@ public interface HttpRouter {
             basePathStack.addLast(newBase);
             middlewareStack.addLast(groupMiddlewares);
 
-            groupConfig.accept(this);
-
-            basePathStack.removeLast();
-            middlewareStack.removeLast();
+            try {
+                groupConfig.accept(this);
+            } finally {
+                basePathStack.removeLast();
+                middlewareStack.removeLast();
+            }
 
             return this;
         }
