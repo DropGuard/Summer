@@ -15,7 +15,7 @@
          This POM provides the single source of truth for the build pipeline:
            compile         → jandex:jandex          (indexes beans)
            test            → surefire:test           (with Unsafe access)
-           verify          → failsafe:verify         (IT, opt-in per module)
+           verify          → failsafe:verify         (all integration tests)
 
          generate-aot is NOT bound here: it is an APPLICATION-level step (the generated
          $$Context needs the whole bean graph, not one library's), so application POMs

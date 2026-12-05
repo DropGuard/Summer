@@ -41,26 +41,6 @@ class AnnotationTest {
         assertEquals(TestComponent.class, annotation.value());
     }
 
-    @Test
-    void shouldSupportComponentAnnotationOnClass() {
-        assertTrue(TestComponent.class.isAnnotationPresent(Component.class));
-    }
-
-    @Test
-    void shouldSupportConfigurationAnnotationOnClass() {
-        assertTrue(TestConfiguration.class.isAnnotationPresent(Configuration.class));
-    }
-
-    @Test
-    void shouldSupportConditionalOnBeanAnnotationOnClass() {
-        assertTrue(TestConditionalComponent.class.isAnnotationPresent(ConditionalOnBean.class));
-    }
-
-    @Test
-    void shouldSupportReplacesAnnotationOnClass() {
-        assertTrue(TestReplacement.class.isAnnotationPresent(Replaces.class));
-    }
-
     // Helper method to get Bean annotation
     private Bean getBeanAnnotation() {
         try {

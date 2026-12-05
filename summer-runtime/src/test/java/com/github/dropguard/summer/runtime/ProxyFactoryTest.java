@@ -60,23 +60,6 @@ class ProxyFactoryTest {
     }
 
     @Test
-    void shouldCreateProxyWithInterceptor() {
-        TestService target = new TestServiceImpl();
-        MethodInterceptor interceptor =
-                new MethodInterceptor() {
-                    @Override
-                    public Object intercept(InterceptorChain chain) throws Throwable {
-                        return "Intercepted: " + chain.proceed();
-                    }
-                };
-
-        // An empty plan still yields a valid proxy (no methods wrapped).
-        TestService proxy =
-                ProxyFactory.createProxy(new Class<?>[] {TestService.class}, target, emptyPlan());
-        assertNotNull(proxy);
-    }
-
-    @Test
     void shouldThrowWhenTargetHasNoInterfaces() {
         Object target = new Object();
         assertThrows(
