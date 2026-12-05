@@ -6,6 +6,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.DefaultChannelPromise;
 import io.netty.util.concurrent.GlobalEventExecutor;
+import java.util.NoSuchElementException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
@@ -56,7 +57,12 @@ final class OutboundStallHandler extends ChannelInboundHandlerAdapter {
     /** Removes the watchdog when a chunked stream ends but the keep-alive connection lives on. */
     static void detach(Channel channel) {
         if (channel.pipeline().get(NAME) != null) {
-            channel.pipeline().remove(NAME);
+            try {
+                channel.pipeline().remove(NAME);
+            } catch (NoSuchElementException e) {
+                // Channel teardown can remove the handler between the lookup and removal.
+                log.debug("Outbound stall watchdog was already removed during channel teardown");
+            }
         }
     }
 

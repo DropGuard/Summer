@@ -5,9 +5,12 @@ import com.github.dropguard.summer.web.WsRouteProvider;
 import com.github.dropguard.summer.web.WsRouter;
 import com.github.dropguard.summer.web.server.NettyWebSocketBroadcaster;
 import com.github.dropguard.summer.web.websocket.WebSocketContext;
+import java.time.Duration;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -24,8 +27,13 @@ public class BackpressureWsRouteProvider implements WsRouteProvider {
 
     private static final AtomicReference<Gate> GATE = new AtomicReference<>();
 
-    /** Room every {@code /ws-flood} connection joins; the flood fans out to all of them. */
-    public static final String FLOOD_ROOM = "outbound-stall";
+    private static final AtomicReference<Flood> FLOOD = new AtomicReference<>();
+
+    public static Flood armFlood() {
+        Flood flood = new Flood();
+        FLOOD.set(flood);
+        return flood;
+    }
 
     private final NettyWebSocketBroadcaster broadcaster;
 
@@ -61,40 +69,72 @@ public class BackpressureWsRouteProvider implements WsRouteProvider {
         builder.ws(
                 "/ws-flood",
                 ctx -> {
-                    broadcaster.join(FLOOD_ROOM, ctx);
+                    Flood flood = FLOOD.get();
+                    if (flood == null) {
+                        throw new IllegalStateException("arm a flood before connecting");
+                    }
+                    broadcaster.join(flood.room, ctx);
+                    boolean stalled = "true".equals(ctx.header("X-Stalled-Client"));
+                    ctx.onClose(
+                            () -> {
+                                broadcaster.leave(flood.room, ctx);
+                                if (stalled) {
+                                    flood.stallerClosed.countDown();
+                                }
+                            });
                     ctx.onMessage(
                             msg -> {
-                                if (!msg.equals("flood")) {
-                                    return;
+                                if (msg.equals("flood")) {
+                                    flood.start(broadcaster);
                                 }
-                                // Own virtual thread: the pump thread stays free, and the wall
-                                // clock bounds the flood — a stalled member is closed by the
-                                // outbound stall watchdog, the broadcaster never waits on it.
-                                Thread.startVirtualThread(
-                                        () -> {
-                                            // Long enough (≈21MB at 16KB/3ms) to overflow the
-                                            // kernel socket buffers of a non-reading member —
-                                            // loopback auto-tuning absorbs ~10MB.
-                                            long end =
-                                                    System.nanoTime()
-                                                            + java.util.concurrent.TimeUnit.SECONDS
-                                                                    .toNanos(4);
-                                            while (System.nanoTime() < end) {
-                                                // 16KB frames stay below the outbound
-                                                // watermark: a reading member never goes
-                                                // unwritable, only a stalled one does.
-                                                broadcaster.broadcast(
-                                                        FLOOD_ROOM, "x".repeat(16 * 1024));
-                                                try {
-                                                    Thread.sleep(3);
-                                                } catch (InterruptedException e) {
-                                                    Thread.currentThread().interrupt();
-                                                    return;
-                                                }
-                                            }
-                                        });
                             });
                 });
+    }
+
+    /** A separate room and cancellable sender for each outbound test invocation. */
+    public static final class Flood implements AutoCloseable {
+
+        private final String room = "outbound-stall-" + UUID.randomUUID();
+        private final CountDownLatch stopped = new CountDownLatch(1);
+        private final CountDownLatch stallerClosed = new CountDownLatch(1);
+        private Thread sender;
+
+        private synchronized void start(NettyWebSocketBroadcaster broadcaster) {
+            if (sender != null || stopped.getCount() == 0) {
+                return;
+            }
+            sender =
+                    Thread.startVirtualThread(
+                            () -> {
+                                String payload = "x".repeat(16 * 1024);
+                                try {
+                                    // Pace below a healthy reader's throughput; cancellation
+                                    // wakes the sender immediately when the test finishes.
+                                    while (!stopped.await(3, TimeUnit.MILLISECONDS)) {
+                                        broadcaster.broadcast(room, payload);
+                                    }
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                }
+                            });
+        }
+
+        public boolean isStallerClosed() {
+            return stallerClosed.getCount() == 0;
+        }
+
+        public boolean awaitStallerClosed() throws InterruptedException {
+            return stallerClosed.await(5, TimeUnit.SECONDS);
+        }
+
+        @Override
+        public synchronized void close() throws InterruptedException {
+            stopped.countDown();
+            FLOOD.compareAndSet(this, null);
+            if (sender != null && !sender.join(Duration.ofSeconds(5))) {
+                throw new AssertionError("outbound flood sender did not stop");
+            }
+        }
     }
 
     /**

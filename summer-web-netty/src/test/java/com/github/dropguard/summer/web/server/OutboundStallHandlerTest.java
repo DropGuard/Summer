@@ -1,13 +1,17 @@
 package com.github.dropguard.summer.web.server;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 import io.netty.buffer.Unpooled;
+import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandler;
+import io.netty.channel.ChannelPipeline;
 import io.netty.channel.DefaultChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.concurrent.GlobalEventExecutor;
+import java.util.NoSuchElementException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
@@ -56,6 +60,20 @@ class OutboundStallHandlerTest {
 
         tick(channel, 500);
         assertTrue(channel.isOpen(), "a connection that recovered must not be closed");
+    }
+
+    @Test
+    void detachToleratesHandlerRemovedDuringChannelTeardown() {
+        Channel channel = mock(Channel.class);
+        ChannelPipeline pipeline = mock(ChannelPipeline.class);
+        when(channel.pipeline()).thenReturn(pipeline);
+        when(pipeline.get(OutboundStallHandler.NAME)).thenReturn(mock(ChannelHandler.class));
+        // Teardown wins after the lookup, before remove can find the handler again.
+        when(pipeline.remove(OutboundStallHandler.NAME))
+                .thenThrow(new NoSuchElementException(OutboundStallHandler.NAME));
+
+        assertDoesNotThrow(() -> OutboundStallHandler.detach(channel));
+        verify(pipeline).remove(OutboundStallHandler.NAME);
     }
 
     @Test

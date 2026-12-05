@@ -11,6 +11,8 @@ import com.github.dropguard.summer.web.annotation.Post;
 import com.github.dropguard.summer.web.annotation.Put;
 import com.github.dropguard.summer.web.annotation.QueryParam;
 import com.github.dropguard.summer.web.annotation.RestController;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * TCK-level routing fixture.
@@ -22,6 +24,14 @@ import com.github.dropguard.summer.web.annotation.RestController;
  */
 @RestController("/rt")
 public class RoutingFixtureController {
+
+    private static final AtomicReference<CountDownLatch> SSE_FLOOD_CLOSED = new AtomicReference<>();
+
+    public static CountDownLatch observeSseFlood() {
+        CountDownLatch closed = new CountDownLatch(1);
+        SSE_FLOOD_CLOSED.set(closed);
+        return closed;
+    }
 
     public record NameBody(String name) {}
 
@@ -124,10 +134,18 @@ public class RoutingFixtureController {
     public void sseFlood(HttpContext ctx, com.github.dropguard.summer.web.ChunkedResponse chunked) {
         // Chunks stay below the 64KB outbound watermark: a reading client never makes the channel
         // unwritable, so only a genuinely stalled one can hit the watchdog.
-        chunked.contentType("text/event-stream");
-        while (!chunked.isClosed()) {
-            chunked.write("x".repeat(16 * 1024));
+        CountDownLatch closed = SSE_FLOOD_CLOSED.getAndSet(null);
+        try {
+            chunked.contentType("text/event-stream");
+            String payload = "x".repeat(16 * 1024);
+            while (!chunked.isClosed()) {
+                chunked.write(payload);
+            }
+        } finally {
+            chunked.close();
+            if (closed != null) {
+                closed.countDown();
+            }
         }
-        chunked.close();
     }
 }
