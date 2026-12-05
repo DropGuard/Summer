@@ -34,5 +34,9 @@ web:
     - https://a.example.com
     - https://b.example.com
   max-conn: 250
+  retry-delays: [1, "2", null]
+  router-types: [linear, radix_tree]
+  labels: [42, true]
+  numbers: [1, 2.5]
 env:
   mode: production

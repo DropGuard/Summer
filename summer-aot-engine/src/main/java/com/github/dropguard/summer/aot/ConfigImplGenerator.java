@@ -6,8 +6,14 @@ import com.palantir.javapoet.ClassName;
 import com.palantir.javapoet.CodeBlock;
 import com.palantir.javapoet.FieldSpec;
 import com.palantir.javapoet.MethodSpec;
+import com.palantir.javapoet.ParameterizedTypeName;
+import com.palantir.javapoet.TypeName;
 import com.palantir.javapoet.TypeSpec;
+import com.palantir.javapoet.WildcardTypeName;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import org.jboss.jandex.AnnotationInstance;
@@ -188,8 +194,7 @@ public final class ConfigImplGenerator {
         ClassName missingEx =
                 ClassName.get(
                         "com.github.dropguard.summer.core.exception", "MissingFieldException");
-        ClassName typeConverter =
-                ClassName.get("com.github.dropguard.summer.core.config", "TypeConverter");
+        ValueConversions conversions = new ValueConversions(impl);
         MethodSpec.Builder ctor =
                 MethodSpec.constructorBuilder()
                         .addModifiers(javax.lang.model.element.Modifier.PUBLIC)
@@ -201,12 +206,9 @@ public final class ConfigImplGenerator {
             String name = m.name();
             String key = resolveKey(m);
             Type ret = m.returnType();
-            com.palantir.javapoet.TypeName fieldType =
-                    AotTypeNames.parseTypeName(ret.name().toString());
-            boolean isList = ret.name().toString().equals("java.util.List");
-            boolean isMap = ret.name().toString().equals("java.util.Map");
+            TypeName fieldType = configTypeName(ret);
             boolean isNestedInterface =
-                    ret.kind() == Type.Kind.CLASS && !isMap && !isList && isInterfaceType(ret);
+                    ret.kind() == Type.Kind.CLASS && !isCollectionType(ret) && isInterfaceType(ret);
             AnnotationInstance wdAnn = m.annotation(WITH_DEFAULT_DOT);
             // A required key (no @WithDefault) is stored boxed so a missing value can be
             // represented as null and the MissingFieldException deferred to the getter —
@@ -243,8 +245,9 @@ public final class ConfigImplGenerator {
                         key);
             } else if (wdAnn != null) {
                 String wdValue = wdAnn.value().asString();
-                CodeBlock coerced = coerceExpr(ret, key, "__section", typeConverter);
-                CodeBlock defaulted = defaultExpr(ret, wdValue, typeConverter);
+                CodeBlock coerced =
+                        conversions.convert(ret, CodeBlock.of("__section.get($S)", key));
+                CodeBlock defaulted = defaultExpr(ret, wdValue, conversions);
                 ctor.addStatement(
                         "this.$N = (__section.get($S) != null) ? $L : $L",
                         name,
@@ -254,7 +257,8 @@ public final class ConfigImplGenerator {
             } else {
                 // Required key: store null if absent; the getter raises MissingFieldException
                 // lazily (see below), matching the Runtime proxy's access-time semantics.
-                CodeBlock coerced = coerceExpr(ret, key, "__section", typeConverter);
+                CodeBlock coerced =
+                        conversions.convert(ret, CodeBlock.of("__section.get($S)", key));
                 ctor.addStatement(
                         "this.$N = (__section.get($S) != null) ? $L : null", name, key, coerced);
             }
@@ -278,11 +282,8 @@ public final class ConfigImplGenerator {
             impl.addMethod(getter.build());
         }
         impl.addMethod(ctor.build());
-        java.util.Set<String> emitted = new java.util.HashSet<>();
-        for (MethodInfo m : classInfo.methods()) {
-            if (isEnumType(m.returnType()) && emitted.add(m.returnType().name().toString())) {
-                impl.addMethod(enumValueHelper(m.returnType()));
-            }
+        for (Type enumType : conversions.enumTypes.values()) {
+            impl.addMethod(enumValueHelper(enumType));
         }
         // Two DISTINCT enum types whose GENERATED helper names collide would emit uncompilable
         // code — group by the actual method name (enumValue + enumHelperSuffix) so detection is
@@ -291,12 +292,9 @@ public final class ConfigImplGenerator {
         // vs foo — the suffix uppercases the first letter to the same name) are caught. The same
         // enum returned by several methods is NOT a collision (that is the common shape).
         java.util.Map<String, List<String>> helpersByMethodName = new java.util.HashMap<>();
-        for (MethodInfo m : classInfo.methods()) {
-            if (isEnumType(m.returnType())) {
-                String fq = m.returnType().name().toString();
-                String methodName = "enumValue" + enumHelperSuffix(fq);
-                helpersByMethodName.computeIfAbsent(methodName, k -> new ArrayList<>()).add(fq);
-            }
+        for (String fq : conversions.enumTypes.keySet()) {
+            String methodName = "enumValue" + enumHelperSuffix(fq);
+            helpersByMethodName.computeIfAbsent(methodName, k -> new ArrayList<>()).add(fq);
         }
         for (java.util.Map.Entry<String, List<String>> e : helpersByMethodName.entrySet()) {
             if (e.getValue().stream().distinct().count() > 1) {
@@ -354,47 +352,141 @@ public final class ConfigImplGenerator {
         return ci != null && ci.isEnum();
     }
 
-    /** Coerces the raw section value to the method's return type (used when the key is present). */
-    private CodeBlock coerceExpr(Type ret, String key, String sectionVar, ClassName typeConverter) {
-        String typeName = ret.name().toString();
-        if (typeName.equals("java.lang.String")) {
-            return CodeBlock.of("(String) $N.get($S)", sectionVar, key);
+    private static boolean isCollectionType(Type type) {
+        return switch (type.name().toString()) {
+            case "java.util.List", "java.util.Set", "java.util.Collection", "java.util.Map" -> true;
+            default -> false;
+        };
+    }
+
+    private static TypeName configTypeName(Type type) {
+        if (type.kind() == Type.Kind.PARAMETERIZED_TYPE) {
+            return ParameterizedTypeName.get(
+                    AotTypeNames.safeClassName(type.name().toString()),
+                    type.asParameterizedType().arguments().stream()
+                            .map(ConfigImplGenerator::configTypeName)
+                            .toArray(TypeName[]::new));
         }
-        if (isEnumType(ret)) {
-            // Case-insensitive lookup via the generated private helper (the Jackson
-            // ACCEPT_CASE_INSENSITIVE_ENUMS contract the runtime proxy uses — dual-engine
-            // convergence: mixed-case enum constants like `production` bind from lowercase YAML on
-            // both engines). valueOf(toUpperCase()) assumed all-uppercase constants and threw on
-            // mixed-case ones. The helper keeps the statement loop out of this expression position.
+        if (type.kind() == Type.Kind.WILDCARD_TYPE) {
+            var wildcard = type.asWildcardType();
+            return wildcard.superBound() != null
+                    ? WildcardTypeName.supertypeOf(configTypeName(wildcard.superBound()))
+                    : WildcardTypeName.subtypeOf(configTypeName(wildcard.extendsBound()));
+        }
+        return AotTypeNames.parseTypeName(type.name().toString());
+    }
+
+    /** Generates typed loops once per collection shape; no runtime generic introspection. */
+    private final class ValueConversions {
+        private final TypeSpec.Builder impl;
+        private final Map<Type, String> collectionHelpers = new HashMap<>();
+        private final Map<String, Type> enumTypes = new HashMap<>();
+
+        private ValueConversions(TypeSpec.Builder impl) {
+            this.impl = impl;
+        }
+
+        private CodeBlock convert(Type type, CodeBlock raw) {
+            if (type.kind() == Type.Kind.WILDCARD_TYPE) {
+                return convert(type.asWildcardType().extendsBound(), raw);
+            }
+            if (isCollectionType(type)) {
+                return CodeBlock.of("$N($L)", collectionHelper(type), raw);
+            }
+            if (type.name().toString().equals("java.lang.Object")) {
+                return raw;
+            }
+            if (isEnumType(type)) {
+                enumTypes.putIfAbsent(type.name().toString(), type);
+                return CodeBlock.of(
+                        "($L == null ? null : enumValue$L(String.valueOf($L)))",
+                        raw,
+                        enumHelperSuffix(type.name().toString()),
+                        raw);
+            }
+            TypeName boxed = configTypeName(type).box();
             return CodeBlock.of(
-                    "enumValue$L((String) $N.get($S))",
-                    enumHelperSuffix(typeName),
-                    sectionVar,
-                    key);
+                    "($L instanceof $T ? ($T) $L : ($T) $T.convert($L, $T.class))",
+                    raw,
+                    boxed,
+                    boxed,
+                    raw,
+                    boxed,
+                    com.github.dropguard.summer.core.config.TypeConverter.class,
+                    raw,
+                    boxed);
         }
-        if (typeName.equals("java.util.List")) {
-            return CodeBlock.of("(java.util.List) $N.get($S)", sectionVar, key);
+
+        private String collectionHelper(Type type) {
+            String existing = collectionHelpers.get(type);
+            if (existing != null) {
+                return existing;
+            }
+            String name = "convertCollection" + collectionHelpers.size();
+            collectionHelpers.put(type, name);
+            boolean map = type.name().toString().equals("java.util.Map");
+            Type objectType =
+                    Type.create(DotName.createSimple("java.lang.Object"), Type.Kind.CLASS);
+            List<Type> arguments =
+                    type.kind() == Type.Kind.PARAMETERIZED_TYPE
+                            ? type.asParameterizedType().arguments()
+                            : (map ? List.of(objectType, objectType) : List.of(objectType));
+            // Wildcards constrain the exposed API, while conversion uses their readable upper
+            // bound.
+            List<Type> valueTypes =
+                    arguments.stream()
+                            .map(
+                                    argument ->
+                                            argument.kind() == Type.Kind.WILDCARD_TYPE
+                                                    ? argument.asWildcardType().extendsBound()
+                                                    : argument)
+                            .toList();
+            TypeName localType =
+                    ParameterizedTypeName.get(
+                            AotTypeNames.safeClassName(type.name().toString()),
+                            valueTypes.stream()
+                                    .map(ConfigImplGenerator::configTypeName)
+                                    .toArray(TypeName[]::new));
+            MethodSpec.Builder helper =
+                    MethodSpec.methodBuilder(name)
+                            .addModifiers(
+                                    javax.lang.model.element.Modifier.PRIVATE,
+                                    javax.lang.model.element.Modifier.STATIC)
+                            .returns(configTypeName(type))
+                            .addParameter(Object.class, "raw")
+                            .beginControlFlow("if (raw == null)")
+                            .addStatement("return null")
+                            .endControlFlow();
+            Class<?> implementation =
+                    map
+                            ? HashMap.class
+                            : type.name().toString().equals("java.util.Set")
+                                    ? LinkedHashSet.class
+                                    : ArrayList.class;
+            helper.addStatement("$T result = new $T<>()", localType, implementation);
+            if (map) {
+                helper.beginControlFlow(
+                                "for ($T.Entry<?, ?> entry : (($T<?, ?>) raw).entrySet())",
+                                Map.class,
+                                Map.class)
+                        .addStatement(
+                                "result.put($L, $L)",
+                                convert(valueTypes.get(0), CodeBlock.of("entry.getKey()")),
+                                convert(valueTypes.get(1), CodeBlock.of("entry.getValue()")));
+            } else {
+                helper.beginControlFlow("for (Object value : ($T<?>) raw)", Collection.class)
+                        .addStatement(
+                                "result.add($L)",
+                                convert(valueTypes.getFirst(), CodeBlock.of("value")));
+            }
+            helper.endControlFlow().addStatement("return result");
+            impl.addMethod(helper.build());
+            return name;
         }
-        if (typeName.equals("java.util.Map")) {
-            return CodeBlock.of("(java.util.Map) $N.get($S)", sectionVar, key);
-        }
-        // Scalars (incl. primitives such as long/int): the resolved section value may already be a
-        // Number (e.g. an Integer from YAML), so route through TypeConverter — which coerces
-        // Numbers, not just Strings — rather than a bare (long) cast that would throw
-        // ClassCastException on an Integer. The boxed target type matches how required primitives
-        // are stored.
-        com.palantir.javapoet.TypeName boxed = AotTypeNames.parseTypeName(typeName).box();
-        return CodeBlock.of(
-                "($T) $T.convert($N.get($S), $T.class)",
-                boxed,
-                typeConverter,
-                sectionVar,
-                key,
-                boxed);
     }
 
     /** Builds the literal used when a key is absent but {@code @WithDefault} is present. */
-    private CodeBlock defaultExpr(Type ret, String rawValue, ClassName typeConverter) {
+    private CodeBlock defaultExpr(Type ret, String rawValue, ValueConversions conversions) {
         String typeName = ret.name().toString();
         if (isEnumType(ret)) {
             // Resolved at generation time (the jandex enum constants) so the emitted literal is the
@@ -421,29 +513,16 @@ public final class ConfigImplGenerator {
             }
             return CodeBlock.of("$T.$L", AotTypeNames.parseTypeName(typeName), exact);
         }
-        if (typeName.equals("java.util.List") || typeName.equals("java.util.Collection")) {
-            // Parse the declared default via the shared core helper (same call the Runtime
-            // proxy makes) — emitting List.of() silently discarded the declared default.
-            return CodeBlock.of(
-                    "(java.util.List) $T.parseCollectionDefault($S, false)",
-                    com.github.dropguard.summer.core.config.ConfigBinder.class,
-                    rawValue);
+        if (isCollectionType(ret)) {
+            return conversions.convert(
+                    ret,
+                    CodeBlock.of(
+                            "$T.parseCollectionDefault($S, $L)",
+                            com.github.dropguard.summer.core.config.ConfigBinder.class,
+                            rawValue,
+                            typeName.equals("java.util.Map")));
         }
-        if (typeName.equals("java.util.Map")) {
-            return CodeBlock.of(
-                    "(java.util.Map) $T.parseCollectionDefault($S, true)",
-                    com.github.dropguard.summer.core.config.ConfigBinder.class,
-                    rawValue);
-        }
-        if (typeName.equals("java.lang.String")) {
-            return CodeBlock.of("$S", rawValue);
-        }
-        // Scalars: TypeConverter.convert returns Object, so cast it back to the (boxed) target
-        // type. .box() yields the boxed type for primitives (no .class literal otherwise), and is a
-        // no-op for references.
-        com.palantir.javapoet.TypeName boxedType = AotTypeNames.parseTypeName(typeName).box();
-        return CodeBlock.of(
-                "($T) $T.convert($S, $T.class)", boxedType, typeConverter, rawValue, boxedType);
+        return conversions.convert(ret, CodeBlock.of("(($T) $S)", Object.class, rawValue));
     }
 
     /** Resolves the YAML key for a config interface method — the shared single source. */
