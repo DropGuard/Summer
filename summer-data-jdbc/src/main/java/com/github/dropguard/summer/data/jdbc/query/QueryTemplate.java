@@ -101,8 +101,7 @@ public class QueryTemplate {
         for (var field : meta.fields()) {
             if (field.name().equals(fieldName)) {
                 try {
-                    java.lang.reflect.Method getter = entity.getClass().getMethod(fieldName);
-                    return getter.invoke(entity);
+                    return EntityAccessor.readField(entity, fieldName, false);
                 } catch (ReflectiveOperationException e) {
                     throw new IllegalStateException(
                             "Cannot read foreign-key field '"

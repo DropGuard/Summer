@@ -7,7 +7,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Reads an entity's field values for mutation statements (INSERT/UPDATE).
+ * Reads an entity's field values for mutation statements and foreign-key grouping.
  *
  * <p>This is the write-side counterpart of the reflective {@code RowMapper}: both recover entity
  * state through runtime reflection because {@code summer-aot-engine} does not yet generate
@@ -20,8 +20,8 @@ final class EntityAccessor {
     private EntityAccessor() {}
 
     /**
-     * Returns an ordered map from snake_case column name to the entity's field value, following the
-     * same field-to-column rule the RowMapper uses.
+     * Maps each snake_case column name to the entity's field value, following the same
+     * field-to-column rule the RowMapper uses.
      */
     static Map<String, Object> columnValues(EntityMetadata metadata, Object entity) {
         Map<String, Object> values = new HashMap<>();
@@ -30,25 +30,28 @@ final class EntityAccessor {
             String column =
                     com.github.dropguard.summer.data.jdbc.RowMapperFactory.camelToSnake(
                             field.name());
-            values.put(column, readField(type, field.name(), entity));
+            try {
+                values.put(column, readField(entity, field.name(), true));
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException(
+                        "Cannot read field '"
+                                + field.name()
+                                + "' from "
+                                + type.getName()
+                                + ". @RowModel entities must expose a record component or getter"
+                                + " for every mapped field.",
+                        e);
+            }
         }
         return values;
     }
 
-    private static Object readField(Class<?> type, String fieldName, Object entity) {
-        try {
-            Method getter = type.getMethod(fieldName);
+    static Object readField(Object entity, String fieldName, boolean suppressAccessChecks)
+            throws ReflectiveOperationException {
+        Method getter = entity.getClass().getMethod(fieldName);
+        if (suppressAccessChecks) {
             getter.setAccessible(true);
-            return getter.invoke(entity);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(
-                    "Cannot read field '"
-                            + fieldName
-                            + "' from "
-                            + type.getName()
-                            + ". @RowModel entities must expose a record component or getter for"
-                            + " every mapped field.",
-                    e);
         }
+        return getter.invoke(entity);
     }
 }

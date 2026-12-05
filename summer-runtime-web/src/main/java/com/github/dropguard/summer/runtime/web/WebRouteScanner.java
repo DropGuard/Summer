@@ -5,6 +5,7 @@ import com.github.dropguard.summer.core.bean.BeanDefinition;
 import com.github.dropguard.summer.core.bean.RouteInfo;
 import com.github.dropguard.summer.core.spi.RouteRegistrar;
 import com.github.dropguard.summer.core.spi.RouteRegistry;
+import com.github.dropguard.summer.web.PathUtils;
 import com.github.dropguard.summer.web.annotation.Delete;
 import com.github.dropguard.summer.web.annotation.Get;
 import com.github.dropguard.summer.web.annotation.PathParam;
@@ -95,7 +96,7 @@ public class WebRouteScanner implements RouteRegistrar {
             }
 
             String methodPath = extractMethodPath(method);
-            String fullPath = combinePaths(basePath, methodPath);
+            String fullPath = PathUtils.combinePaths(basePath, methodPath);
             String returnType = method.getReturnType().getName();
 
             // Enforce Gin-style contract: controller methods must return void
@@ -225,18 +226,6 @@ public class WebRouteScanner implements RouteRegistrar {
             }
         }
         return params;
-    }
-
-    private String combinePaths(String base, String method) {
-        if (base.isEmpty()) {
-            return method;
-        }
-        if (method.isEmpty()) {
-            return base;
-        }
-        String normalizedBase = base.endsWith("/") ? base.substring(0, base.length() - 1) : base;
-        String normalizedMethod = method.startsWith("/") ? method : "/" + method;
-        return normalizedBase + normalizedMethod;
     }
 
     // ── Exception handler scanning ──────────────────────────────────────

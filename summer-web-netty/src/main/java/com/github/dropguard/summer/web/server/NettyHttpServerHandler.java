@@ -9,7 +9,6 @@ import com.github.dropguard.summer.web.Middleware;
 import com.github.dropguard.summer.web.Request;
 import com.github.dropguard.summer.web.ServerConfig;
 import io.netty.buffer.Unpooled;
-import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.handler.codec.TooLongFrameException;
@@ -17,7 +16,6 @@ import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.FullHttpResponse;
 import io.netty.handler.codec.http.HttpHeaderNames;
-import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.codec.http.HttpVersion;
@@ -159,7 +157,7 @@ class NettyHttpServerHandler extends SimpleChannelInboundHandler<FullHttpRequest
 
         } catch (Exception e) {
             log.error("Fatal framework error", e);
-            sendErrorResponse(ctx, keepAlive);
+            NettyResponseSink.sendErrorResponse(ctx, keepAlive);
         } finally {
             closeOrphanedStream(request, ctx);
         }
@@ -264,26 +262,6 @@ class NettyHttpServerHandler extends SimpleChannelInboundHandler<FullHttpRequest
 
         c.error(e);
         log.error("Request failed: {}", c.request().getPath(), e);
-    }
-
-    private FullHttpResponse sendErrorResponse(ChannelHandlerContext ctx, boolean keepAlive) {
-        byte[] errorBytes =
-                "Internal Server Error".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        FullHttpResponse errorResp =
-                new DefaultFullHttpResponse(
-                        HttpVersion.HTTP_1_1,
-                        HttpResponseStatus.INTERNAL_SERVER_ERROR,
-                        Unpooled.wrappedBuffer(errorBytes));
-        errorResp.headers().set(HttpHeaderNames.CONTENT_TYPE, "text/plain");
-        errorResp.headers().setInt(HttpHeaderNames.CONTENT_LENGTH, errorBytes.length);
-        if (keepAlive) {
-            errorResp.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.KEEP_ALIVE);
-            ctx.writeAndFlush(errorResp).addListener(f -> ChannelInflight.markComplete(ctx));
-        } else {
-            errorResp.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
-            ctx.writeAndFlush(errorResp).addListener(ChannelFutureListener.CLOSE);
-        }
-        return errorResp;
     }
 
     @Override

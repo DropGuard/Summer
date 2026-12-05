@@ -49,7 +49,7 @@ class NettyResponseSink implements ResponseSink {
             bytes = converter.write(resultObject);
         } catch (Exception e) {
             log.error("Serialization error", e);
-            sendErrorResponse();
+            sendErrorResponse(ctx, keepAlive);
             return;
         }
         writeResponse(status, headers, Unpooled.wrappedBuffer(bytes));
@@ -89,7 +89,7 @@ class NettyResponseSink implements ResponseSink {
         }
     }
 
-    private void sendErrorResponse() {
+    static void sendErrorResponse(ChannelHandlerContext ctx, boolean keepAlive) {
         byte[] errorBytes =
                 "Internal Server Error".getBytes(java.nio.charset.StandardCharsets.UTF_8);
         FullHttpResponse errorResp =
