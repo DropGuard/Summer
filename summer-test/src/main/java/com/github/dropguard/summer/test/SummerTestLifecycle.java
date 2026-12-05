@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.SortedSet;
 import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicLong;
@@ -77,25 +78,42 @@ public final class SummerTestLifecycle {
      * Returns both the instance and the container.
      */
     public static BuildOutcome createUniverse(Class<?> testClass, Engine engine) {
+        Optional<BeanContainer> acquired = acquireContainer(testClass, engine);
+        if (acquired.isEmpty()) {
+            return new BuildOutcome(instantiateWithoutContainer(testClass), null);
+        }
+        BeanContainer container = acquired.orElseThrow();
+        Object instance = instantiate(testClass, container);
+        // Resource field injection runs after constructor injection (Quarkus' ordering).
+        TestResources.injectInto(testClass, instance);
+        return new BuildOutcome(instance, container);
+    }
+
+    /** The result of {@link #createUniverse}. */
+    public record BuildOutcome(Object instance, BeanContainer container) {}
+
+    /**
+     * Acquires and starts a container without constructing a test instance. An expected assembly
+     * failure under shouldFail has no container.
+     */
+    static Optional<BeanContainer> acquireContainer(Class<?> testClass, Engine engine) {
         SummerTestExtension config = SummerTestExtension.resolve(testClass);
         boolean shouldFail = config != null && config.shouldFail();
-
-        List<MockedBean> mocks = createMocks(testClass);
+        List<Class<?>> mockedTypes = MockedParams.scan(testClass);
 
         BeanContainer container;
         boolean fresh;
         try {
-            var result = INSTANCE.acquireUniverse(testClass, engine, mocks, config);
+            var result = INSTANCE.acquireUniverse(testClass, engine, mockedTypes, config);
             container = result.container();
             fresh = result.fresh();
-        } catch (TestResourceStartupException e) {
-            // A broken external resource is infrastructure failure, never the negative test's
-            // intent — it must surface even under shouldFail (the promise is "assembly fails",
-            // not "anything throws").
+        } catch (TestResourceStartupException | TestInstantiationException e) {
+            // Resource startup and mock creation are infrastructure failures, never the
+            // negative test's intent (the promise is "assembly fails", not "anything throws").
             throw e;
         } catch (Exception buildFailure) {
             if (shouldFail) {
-                return new BuildOutcome(instantiateWithoutContainer(testClass), null);
+                return Optional.empty();
             }
             throw new TestInstantiationException(
                     "@SummerTest container failed to assemble for "
@@ -134,16 +152,8 @@ public final class SummerTestLifecycle {
                 }
             }
         }
-        Object instance = instantiate(testClass, container);
-        // Resource field injection runs after the constructor injection (Quarkus' ordering):
-        // the container's constructor args resolve first, then @TestResource values (mapped
-        // ports, URLs, clients) land in the test's fields.
-        TestResources.injectInto(testClass, instance);
-        return new BuildOutcome(instance, container);
+        return Optional.of(container);
     }
-
-    /** The result of {@link #createUniverse}. */
-    public record BuildOutcome(Object instance, BeanContainer container) {}
 
     // ── container build + caching ─────────────────────────────────────
 
@@ -151,23 +161,27 @@ public final class SummerTestLifecycle {
     private record UniverseResult(BeanContainer container, boolean fresh) {}
 
     private UniverseResult acquireUniverse(
-            Class<?> testClass, Engine engine, List<MockedBean> mocks, SummerTestExtension config) {
+            Class<?> testClass,
+            Engine engine,
+            List<Class<?>> mockedTypes,
+            SummerTestExtension config) {
         Map<String, Object> overrides = new HashMap<>(profileOverrides(testClass));
         // TestResource properties win over profile overrides
         overrides.putAll(TestResources.resolveProperties(testClass));
-        UniverseKey key = universeKeyFor(testClass, engine, mocks, overrides);
+        UniverseKey key = universeKeyFor(testClass, engine, mockedTypes, overrides);
         CachedUniverse cached = universeCache.get(key);
         if (cached != null) {
             cacheHits.incrementAndGet();
             return new UniverseResult(cached.container(), false);
         }
 
+        // The key needs only declared types; create mocks only for a cache miss.
         Class<?>[] seeds = config != null ? config.beanClasses() : new Class<?>[0];
         BeanContainer built =
                 TestContainer.builder()
                         .testClass(testClass)
                         .engine(engine)
-                        .mocks(mocks)
+                        .mocks(createMocks(mockedTypes))
                         .overrides(overrides)
                         .beans(seeds)
                         .withIndexes(productionIndex(), testIndexCache)
@@ -270,9 +284,9 @@ public final class SummerTestLifecycle {
                         + " (and its superclasses) declare no usable constructor");
     }
 
-    private static List<MockedBean> createMocks(Class<?> testClass) {
+    private static List<MockedBean> createMocks(List<Class<?>> mockedTypes) {
         List<MockedBean> mocks = new ArrayList<>();
-        for (Class<?> mockedType : MockedParams.scan(testClass)) {
+        for (Class<?> mockedType : mockedTypes) {
             mocks.add(MockedBean.of(mockedType, SummerExtension.createMock(mockedType)));
         }
         return mocks;
@@ -317,12 +331,12 @@ public final class SummerTestLifecycle {
     private UniverseKey universeKeyFor(
             Class<?> testClass,
             Engine engine,
-            List<MockedBean> mocks,
+            List<Class<?>> mockedTypes,
             Map<String, Object> overrides) {
         String profile = overrides.isEmpty() ? UniverseKey.NO_PROFILE : overrides.toString();
         SortedSet<String> mocked = new TreeSet<>();
-        for (MockedBean m : mocks) {
-            mocked.add(m.targetType().getName());
+        for (Class<?> mockedType : mockedTypes) {
+            mocked.add(mockedType.getName());
         }
         return UniverseKey.of(profile, List.copyOf(mocked), engine, testClass.getName());
     }

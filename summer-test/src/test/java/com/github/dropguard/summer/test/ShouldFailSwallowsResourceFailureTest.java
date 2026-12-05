@@ -1,16 +1,17 @@
 package com.github.dropguard.summer.test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.github.dropguard.summer.core.Engine;
+import com.github.dropguard.summer.test.annotation.Mock;
+import com.github.dropguard.summer.test.annotation.TestResource;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.extension.TestInstantiationException;
 
-/**
- * A {@code @SummerTest(shouldFail=true)} test promises ASSEMBLY fails. A broken TestResource is an
- * infrastructure failure: it must surface even under shouldFail — otherwise a dead database makes a
- * negative test pass green.
- */
+/** Resource startup and mock creation failures must surface even under shouldFail. */
 class ShouldFailSwallowsResourceFailureTest {
 
     static final class BrokenResource implements TestResourceManager {
@@ -32,13 +33,32 @@ class ShouldFailSwallowsResourceFailureTest {
                                 FixtureWithBrokenResource.class, Engine.RUNTIME));
     }
 
-    @com.github.dropguard.summer.test.annotation.TestResource(BrokenResource.class)
+    @Test
+    void mockCreationFailureSurfacesEvenUnderShouldFail() {
+        TestInstantiationException failure =
+                assertThrows(
+                        TestInstantiationException.class,
+                        () ->
+                                SummerTestLifecycle.acquireContainer(
+                                        FixtureWithInvalidMock.class, Engine.RUNTIME));
+        assertEquals("Failed to create mock for String", failure.getMessage());
+    }
+
+    @TestResource(BrokenResource.class)
     static final class FixtureWithBrokenResource {
-        @org.junit.jupiter.api.extension.RegisterExtension
+        @RegisterExtension
         static SummerTestExtension ext =
                 SummerTestExtension.builder()
                         .beanClasses(BrokenResource.class)
                         .shouldFail()
                         .build();
+    }
+
+    static final class FixtureWithInvalidMock {
+        @RegisterExtension
+        static final SummerTestExtension CONFIG =
+                SummerTestExtension.builder().beanClasses(Object.class).shouldFail().build();
+
+        FixtureWithInvalidMock(@Mock String unsupported) {}
     }
 }

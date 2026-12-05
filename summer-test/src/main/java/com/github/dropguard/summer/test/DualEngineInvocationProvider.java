@@ -100,9 +100,11 @@ public final class DualEngineInvocationProvider implements TestTemplateInvocatio
         private final class EngineContainerBuilder implements BeforeEachCallback {
             @Override
             public void beforeEach(ExtensionContext context) {
-                SummerTestLifecycle.BuildOutcome outcome =
-                        SummerTestLifecycle.createUniverse(testClass, engine);
-                context.getStore(NS).put(KEY, outcome.container());
+                context.getStore(NS)
+                        .put(
+                                KEY,
+                                SummerTestLifecycle.acquireContainer(testClass, engine)
+                                        .orElse(null));
             }
         }
 

@@ -2,7 +2,6 @@ package com.github.dropguard.summer.test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertNotSame;
 
 import com.github.dropguard.summer.core.Engine;
 import java.util.List;
@@ -31,58 +30,23 @@ class UniverseKeyTest {
             UniverseKey.of("p1", List.of("com.X", "com.Y"), Engine.RUNTIME, "BuilderB");
 
     @Test
-    void equalKeysAreEqualAndShareHash() {
-        assertEquals(A, B);
-        assertEquals(A.hashCode(), B.hashCode());
-    }
-
-    @Test
-    void equalKeyIsNotSameInstance() {
-        // Equality is value-based, not identity.
-        assertNotSame(A, B);
-    }
-
-    @Test
-    void differentProfileIsNotEqual() {
-        assertNotEquals(A, DIFF_PROFILE);
-    }
-
-    @Test
-    void differentMockSetIsNotEqual() {
-        assertNotEquals(A, DIFF_MOCKS);
-    }
-
-    @Test
-    void differentEngineIsNotEqual() {
-        // Runtime and AOT build different containers — the AOT branch must never
-        // reuse the RUNTIME container, or the AOT engine is never actually tested.
-        assertNotEquals(A, DIFF_ENGINE);
-    }
-
-    @Test
-    void differentBuilderIsNotEqual() {
-        // The test class (firstBuilder) IS a key dimension: Summer universes are
-        // per-test-class, so two classes must never share a cached universe —
-        // otherwise a @SummerTest(shouldFail=true) would reuse a passing one.
-        assertNotEquals(A, DIFFERENT_BUILDER);
-    }
-
-    @Test
-    void equalsIsSymmetric() {
+    void equalityAndHashCodeFollowValueContract() {
         assertEquals(A, B);
         assertEquals(B, A);
-    }
-
-    @Test
-    void equalsIsReflexiveAndNullSafe() {
+        assertEquals(A.hashCode(), B.hashCode());
         assertEquals(A, A);
         assertNotEquals(A, null);
         assertNotEquals(A, "not an UniverseKey");
     }
 
     @Test
-    void hashConsistencyAcrossCalls() {
-        assertEquals(A.hashCode(), A.hashCode());
+    void everyUniverseDimensionDistinguishesKeys() {
+        // Each input changes a value that can alter the built universe or its ownership.
+        assertNotEquals(A, DIFF_PROFILE);
+        assertNotEquals(A, DIFF_MOCKS);
+        assertNotEquals(A, DIFF_ENGINE);
+        // The test class is part of the key: shouldFail must not reuse another class's container.
+        assertNotEquals(A, DIFFERENT_BUILDER);
     }
 
     @Test
