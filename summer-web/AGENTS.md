@@ -10,11 +10,9 @@ Pure interface/abstraction module defining Summer's HTTP execution model: Router
 summer.web                  # root: HttpRouter, HttpContext, Request/Response, Middleware, Handler,
                             # WsRouter, ServerConfig, BodyConverter/BodyParser, SseStream, ChunkedResponse, ...
 ├── annotation/       # @RestController, @Get, @Post, @Put, @Delete, @PathParam, @QueryParam, @ExceptionHandler, @GlobalMiddleware
-├── exception/        # SummerWebException (extends core SummerException, carries HttpStatus) for
-│                     # framework-infrastructure failures; HttpException (abstract) family:
-│                     # Auth/BadRequest/Unauthorized/Forbidden/NotFound/ResourceNotFound/Conflict/
-│                     # TooManyRequests/Internal, RouteConflictException, BodyParseException,
-│                     # ValidationException, ArchitectureViolationException
+├── exception/        # HttpException + status-bearing request errors (auth, parsing, validation);
+│                     # SummerException-based RouteConflict/ExceptionHandlerConflict/HandlerInvocation;
+│                     # SummerWebException for infrastructure failures carrying HttpStatus
 ├── health/           # HealthRouteRegistrar — /health/ready, /health/live
 └── websocket/        # WebSocketHandler, WebSocketContext, WebSocketBroadcaster, WebSocketInterceptor, WebSocketInterceptorChain
 ```
@@ -31,7 +29,7 @@ summer.web                  # root: HttpRouter, HttpContext, Request/Response, M
 | `Request` | Immutable. Carries method, path (raw bytes for zero-alloc routing), query, body, headers, attributes. Query param URL-decoded. |
 | `Response` | (package-private) Holds status, body bytes, resultObject + BodyConverter (deferred serialization), headers. |
 | `BodyConverter` | Interface for JSON/other format serialization. Default impl `JsonBodyConverter` (Jackson via `SummerObjectMapper`); `summer-web-avaje-jsonb` provides the Avaje-JSONB alternative (`AvajeJsonbBodyConverter`). |
-| `BodyParser` | Separates parsing from validation. Delegates to `BodyConverter` + Avaje `Validator`. |
+| `BodyParser` | Separates parsing from validation. Delegates to `BodyConverter` and the framework's `Validator<T>` contract. |
 | `RadixTrie<V>` | Generic byte-level radix tree for high-performance path matching. Supports `{param}`, `*`, `**` wildcards. Shared by HTTP + WS implementations. |
 | `PathMatcher` | Regex-based path pattern compilation/matching. Fallback for complex patterns. |
 | `PathUtils` | Path normalization (leading slash, collapse slashes, no trailing slash). |
@@ -52,7 +50,8 @@ summer.web                  # root: HttpRouter, HttpContext, Request/Response, M
 | `WebSocketBroadcaster` | Room-based pub/sub: `join(room, ctx)`, `leave(...)`, `broadcast(room, msg)`, `broadcastAll(msg)`. |
 | `WebSocketInterceptor` + `WebSocketInterceptorChain` | WebSocket text-message interceptor chain (analogous to HTTP Middleware; binary frames are out of scope by design). |
 | `HealthRouteRegistrar` | Registers `/health/ready` (503 during shutdown) and `/health/live` (always 200). |
-| `SummerWebException` | Base exception carrying `HttpStatus` for automatic response mapping. Subtypes: `RouteConflictException`, `BodyParseException`, `ValidationException`, `ArchitectureViolationException`. |
+| `HttpException` | Abstract base for request errors carrying an HTTP status, including `BodyParseException` and `ValidationException`. |
+| `SummerWebException` | Infrastructure exception carrying both `ErrorCode` and `HttpStatus`; extends core `SummerException`. |
 
 ## CONVENTIONS
 
@@ -61,10 +60,11 @@ summer.web                  # root: HttpRouter, HttpContext, Request/Response, M
 - **Middleware wrapping order**: Last-registered middleware wraps closest to the handler. `use()` at top-level is global; inside `group()` is route-scoped.
 - **Path normalization**: Express-style `:param` is normalized to `{param}` in the builder. All router engines consume `{param}` syntax.
 - **Router type selectable**: `server.router-type: RADIX_TREE` (production, byte-level trie) or `MAP` (development, easier debugging).
-- **Exception hierarchy carries HTTP status**: Every `SummerWebException` embeds an `HttpStatus` for automatic error response mapping.
-- **Request body Record enforcement**: Request DTOs must be Java Records. Non-record classes trigger `ArchitectureViolationException`.
+- **Exception boundaries**: Request errors extend `HttpException` and carry an HTTP status; route assembly and handler invocation failures extend core `SummerException` and carry an `ErrorCode`.
+- **Request body parsing and validation**: `ctx.body(Class<T>)` parses through `BodyConverter`; `ctx.validatedBody(Class<T>)` also validates through `Validator<T>` and reports violations via `ValidationException`.
 - **Typed request attributes**: Use `RequestAttributes.USER_ID` rather than string keys, via `ctx.request().setAttribute(RequestAttributes.USER_ID, val)`.
 - **WebSocket lifecycle via builder**: Use `WsRouter.Builder.bind("/path", ws -> ws.onConnect(...).onMessage(...).onClose(...))` rather than implementing `WebSocketHandler` directly.
+- **WebSocket interceptors**: Register explicitly with `WsRouter.Builder.intercept(path, ...)`. Interceptor beans are never collected globally; registration order is execution order.
 
 ## ANTI-PATTERNS
 

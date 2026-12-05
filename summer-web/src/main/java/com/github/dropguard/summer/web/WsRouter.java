@@ -136,8 +136,8 @@ public interface WsRouter {
          * before the handler.
          *
          * <p>Route-level interceptors have full power — observe, filter (short-circuit) and rewrite
-         * the message. This is the place for per-route codecs and protocol framing;
-         * container-collected global interceptors are observation-only by contract.
+         * the message. This is the place for per-route codecs and protocol framing. Interceptors
+         * must be registered explicitly on a route; interceptor beans are not collected globally.
          *
          * @param path the route path to attach to
          * @param interceptors the interceptors in execution order
