@@ -10,9 +10,11 @@ import static org.mockito.Mockito.mock;
 import com.github.dropguard.summer.core.BeanContainer;
 import com.github.dropguard.summer.core.Engine;
 import com.github.dropguard.summer.core.bean.MockedBean;
+import com.github.dropguard.summer.core.exception.AmbiguousBeanException;
 import com.github.dropguard.summer.core.exception.BeanCreationException;
 import com.github.dropguard.summer.core.exception.NoSuchBeanException;
 import com.github.dropguard.summer.tck.invisible.fixtures.combo.ComboAbsent;
+import com.github.dropguard.summer.tck.invisible.fixtures.combo.ComboAlternativeGreeter;
 import com.github.dropguard.summer.tck.invisible.fixtures.combo.ComboBaseGreeter;
 import com.github.dropguard.summer.tck.invisible.fixtures.combo.ComboConditionalReplacerConfig;
 import com.github.dropguard.summer.tck.invisible.fixtures.combo.ComboCycleA;
@@ -134,6 +136,55 @@ class DiRuleCombinationBehaviorTest {
                         .build();
         assertSame(mocks.get(0).instance(), context.getBean(ComboGreeter.class), engine + "");
         assertEquals(0, context.getBeans(ComboUpgradedGreeter.class).size(), engine + ": replacer");
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void competingReplacersFailBeforeMocksOnlyWhenBothSurviveConditions(Engine engine)
+            throws Exception {
+        String expected =
+                "Multiple @Replaces candidates for "
+                        + ComboBaseGreeter.class.getName()
+                        + ": "
+                        + ComboAlternativeGreeter.class.getName()
+                        + ", "
+                        + ComboUpgradedGreeter.class.getName();
+        for (boolean reverse : List.of(false, true)) {
+            Class<?>[] candidates =
+                    reverse
+                            ? new Class<?>[] {
+                                ComboFeature.class,
+                                ComboAlternativeGreeter.class,
+                                ComboUpgradedGreeter.class,
+                                ComboBaseGreeter.class
+                            }
+                            : new Class<?>[] {
+                                ComboBaseGreeter.class,
+                                ComboUpgradedGreeter.class,
+                                ComboAlternativeGreeter.class,
+                                ComboFeature.class
+                            };
+            for (boolean mocked : List.of(false, true)) {
+                TestContainer.Builder builder = universe(engine, candidates);
+                if (mocked) {
+                    builder.mocks(mockOf(ComboBaseGreeter.class));
+                }
+                RuntimeException thrown = assertThrows(RuntimeException.class, builder::build);
+                AmbiguousBeanException conflict = causeOf(thrown, AmbiguousBeanException.class);
+                assertNotNull(conflict, thrown.toString());
+                assertTrue(conflict.getMessage().contains(expected), conflict.getMessage());
+            }
+        }
+
+        try (BeanContainer container =
+                universe(
+                                engine,
+                                ComboBaseGreeter.class,
+                                ComboUpgradedGreeter.class,
+                                ComboAlternativeGreeter.class)
+                        .build()) {
+            assertEquals("upgraded", container.getBean(ComboGreeter.class).greet());
+        }
     }
 
     /**

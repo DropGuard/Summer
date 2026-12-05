@@ -439,12 +439,22 @@ public final class SharedConditionEvaluator {
         return replacedBy;
     }
 
-    /** The first replacer found for a target displaces it; later ones are ignored. */
+    /** Each target must have a unique replacer before test mocks are applied. */
     private void recordReplacement(
             Map<BeanDefinition, BeanDefinition> replacedBy,
             BeanDefinition target,
             BeanDefinition replacer) {
-        if (replacedBy.putIfAbsent(target, replacer) == null) {
+        BeanDefinition previous = replacedBy.putIfAbsent(target, replacer);
+        if (previous != null && previous != replacer) {
+            List<String> candidates =
+                    List.of(describe(previous), describe(replacer)).stream().sorted().toList();
+            throw new AmbiguousBeanException(
+                    "Multiple @Replaces candidates for "
+                            + describe(target)
+                            + ": "
+                            + String.join(", ", candidates));
+        }
+        if (previous == null) {
             withdraw(target, "replaced by @Replaces on " + describe(replacer));
         }
     }

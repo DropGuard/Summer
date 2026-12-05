@@ -241,6 +241,7 @@ What follows from the order:
 
 - A mock never decides which beans exist, only which instance holds a position. Conditions see the real beans, so a test has the same layout as production.
 - If X was withdrawn by a condition, `@Replaces(X)` is not an error and the replacer simply stands. Add `@ConditionalOnBean(X)` to the replacer if it should follow X instead. A target that was never discovered (a typo, a missing module) still fails with `@Replaces target not found`.
+- Two candidates that survive conditions cannot both replace the same present target: assembly fails with `AmbiguousBeanException`, even when that target is mocked. Linear replacement chains are allowed.
 - Mocking either end of a `@Replaces` chain withdraws the whole chain, class-level and method-level alike, so only the mock remains.
 - Mocking a type that production withdraws (its condition fails) fails the build: there is no bean for the mock to stand in for. Satisfy the condition in the test, or drop the mock. A conditional cycle fails the same way, whether or not one side is mocked.
 

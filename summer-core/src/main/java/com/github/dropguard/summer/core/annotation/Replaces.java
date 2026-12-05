@@ -8,8 +8,8 @@ import java.lang.annotation.Target;
 /**
  * Marks a class or method as a replacement for another bean.
  *
- * <p><strong>Class-level usage:</strong> Replaces the entire configuration class. The replacement
- * class must provide all {@code @Bean} methods of the target.
+ * <p><strong>Class-level usage:</strong> Replaces a component or configuration class. Replacing a
+ * configuration also withdraws its {@code @Bean} products.
  *
  * <p><strong>Method-level usage:</strong> Replaces a {@code @Bean} method by return type. If
  * multiple {@code @Bean} methods return the same type, an error is thrown.
@@ -37,11 +37,15 @@ import java.lang.annotation.Target;
  * </pre>
  *
  * <p><strong>Contract.</strong> Matching runs against the whole candidate universe — application,
- * framework, and test archives alike; a test-slice configuration may replace a production one. A
- * missing target fails startup with {@code NoSuchBeanException}: replacement is an assertion that
- * the target exists, not an optional override. The survivor is always the replacing definition;
- * every bean whose class (class-level) or producer return type (method-level) matches the target is
- * removed before condition evaluation.
+ * framework, and test archives alike; a test-slice configuration may replace a production one.
+ * Conditions are evaluated first, then surviving replacements, then {@code @ConfigMapping}
+ * overrides and test mocks. A target already withdrawn by conditions is allowed: the replacer
+ * simply remains. A target that was never discovered fails startup with {@code
+ * NoSuchBeanException}.
+ *
+ * <p>Each remaining target must have a unique replacer; multiple candidates fail startup with
+ * {@code AmbiguousBeanException}, regardless of discovery order or test mocks. Linear replacement
+ * chains are allowed.
  */
 @Target({ElementType.TYPE, ElementType.METHOD})
 @Retention(RetentionPolicy.RUNTIME)

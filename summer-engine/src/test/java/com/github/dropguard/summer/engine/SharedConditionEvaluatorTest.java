@@ -59,6 +59,45 @@ class SharedConditionEvaluatorTest {
     }
 
     @Test
+    void multipleMethodReplacersFailWithProducerNames() {
+        BeanDefinition target = new BeanDefinition("com.Service", "service");
+        target.configClassName = "com.DefaultConfig";
+        target.producerMethodName = "service";
+
+        BeanDefinition first = new BeanDefinition("com.FirstService", "first");
+        first.configClassName = "com.FirstConfig";
+        first.producerMethodName = "first";
+        first.methodLevelReplaces = "com.Service";
+
+        BeanDefinition second = new BeanDefinition("com.SecondService", "second");
+        second.configClassName = "com.SecondConfig";
+        second.producerMethodName = "second";
+        second.methodLevelReplaces = "com.Service";
+
+        List<BeanDefinition> beans =
+                new ArrayList<>(
+                        List.of(
+                                second,
+                                target,
+                                first,
+                                configClass("com.DefaultConfig"),
+                                configClass("com.FirstConfig"),
+                                configClass("com.SecondConfig")));
+        AmbiguousBeanException failure =
+                assertThrows(
+                        AmbiguousBeanException.class,
+                        () ->
+                                new SharedConditionEvaluator()
+                                        .evaluate(beans, Set.of("com.Service")));
+        assertTrue(
+                failure.getMessage()
+                        .contains(
+                                "Multiple @Replaces candidates for com.DefaultConfig#service: "
+                                        + "com.FirstConfig#first, com.SecondConfig#second"),
+                failure.getMessage());
+    }
+
+    @Test
     void droppingOneImplementorKeepsSharedInterfaceAvailableForSurvivors() {
         SharedConditionEvaluator evaluator = new SharedConditionEvaluator();
 
